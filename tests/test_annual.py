@@ -86,9 +86,19 @@ def test_progress_and_legend_use_elapsed_days_and_short_labels():
 
 def test_annual_cli_and_zip_offline(tmp_path, monkeypatch):
     sizes = []
+    titles = tmp_path / "titles.json"
+    titles.write_text('{"合成示例甲":"甲<短题>"}', encoding="utf-8")
 
     def capture(html, output, months, mode, width, height, scale, browser):
         assert html.is_file() and mode == "annual"
+        doc = html.read_text(encoding="utf-8")
+        assert "读者&amp;朋友的 2026" in doc
+        assert output.parent.name.endswith("_light")
+        if html.stem == "02_months":
+            assert "合成示例甲" in doc
+            assert "<b>甲&lt;短题&gt;</b><span>1月 · 45分钟</span>" in doc
+        else:
+            assert "短题" not in doc
         sizes.append((width * scale, height * scale))
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(b"synthetic screenshot")
@@ -104,6 +114,10 @@ def test_annual_cli_and_zip_offline(tmp_path, monkeypatch):
             "2026",
             "--annual-format",
             "both",
+            "--reader-name",
+            "读者&朋友",
+            "--annual-titles",
+            str(titles),
             "--no-report",
             "--zip-png",
         ]
@@ -117,4 +131,34 @@ def test_annual_cli_and_zip_offline(tmp_path, monkeypatch):
     assert manifest["status"] == "complete"
     assert len(manifest["outputs"]) == 7
     assert all((tmp_path / item["path"]).exists() for item in manifest["outputs"])
-    assert "合成示例" not in json.dumps(manifest, ensure_ascii=False)
+    for private_text in ("合成示例", "读者", "短题"):
+        assert private_text not in json.dumps(manifest, ensure_ascii=False)
+
+
+def test_light_mosaic_and_ring_share_the_same_month_and_day_layouts():
+    books = [(str(i), f"书目{i:02}", 1800 + i) for i in range(20)]
+    data = annual.summarize([day("2026-01-01", *books)], 2026)
+    light = dict(annual.documents(data, "light"))
+    ring = dict(annual.documents(data, "light-ring"))
+    assert light["01_overview"].count('class="cover type"') == 17
+    assert "书目19" in light["01_overview"] and "书目00" not in light["01_overview"]
+    assert "100.0%" in ring["01_overview"]
+    assert len(annual.featured(data, "light")) == 17
+    for page in ("02_months", "03_days"):
+        assert light[page].split("<body")[1] == ring[page].split("<body")[1]
+    assert "<header><span>2026</span></header>" in light["02_months"]
+
+
+def test_light_without_titles_uses_reading_ring():
+    data = annual.summarize([day("2026-01-01", ("a", "", 30))], 2026)
+    doc = dict(annual.documents(data, "light"))["01_overview"]
+    assert 'class="ring"' in doc
+    assert 'class="art"' not in doc
+
+
+def test_invalid_title_map_is_rejected_before_export(tmp_path):
+    titles = tmp_path / "titles.json"
+    titles.write_text('{"书目":123}', encoding="utf-8")
+    args = app.build_parser().parse_args(["--annual", "2026", "--annual-titles", str(titles)])
+    with pytest.raises(ValueError, match="annual-titles"):
+        app.export_annual_pngs([day("2026-01-01", ("1", "书目", 30))], args)

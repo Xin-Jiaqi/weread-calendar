@@ -2343,8 +2343,14 @@ def export_annual_pngs(report_rows: List[Dict[str, Any]], args: argparse.Namespa
     from weread_annual import documents, featured, summarize
 
     data = summarize(report_rows, args.annual)
+    if args.annual_titles:
+        titles = json.loads(Path(args.annual_titles).read_text(encoding="utf-8-sig"))
+        if not isinstance(titles, dict) or not all(isinstance(value, str) and value.strip() for value in titles.values()):
+            raise ValueError("--annual-titles 需要以完整书名为键、简短显示名为值的 JSON 对象。")
+        for book in data.books.values():
+            book.caption = titles.get(book.title, "").strip()
     cache = {}
-    for book in featured(data):
+    for book in featured(data, args.annual_style):
         url = normalize_cover_url(book.url)
         if url:
             # WeRead calendar thumbnails are only 70px wide. Prefer the larger edition.
@@ -2359,12 +2365,12 @@ def export_annual_pngs(report_rows: List[Dict[str, Any]], args: argparse.Namespa
     formats = sizes if args.annual_format == "both" else [args.annual_format]
     directory = Path(args.out_dir) / f"annual_{data.year}"
     with tempfile.TemporaryDirectory(prefix="weread_annual_") as tmp:
-        for name, document in documents(data, args.annual_style):
+        for name, document in documents(data, args.annual_style, args.reader_name):
             html = Path(tmp) / f"{name}.html"
             html.write_text(document, encoding="utf-8")
             for layout in formats:
                 width, height, scale = sizes[layout]
-                variant = f"{layout}_apple" if args.annual_style == "apple" else layout
+                variant = layout if args.annual_style == "paper" else f"{layout}_{args.annual_style}"
                 path = directory / variant / f"weread_{data.year}_{name}_{variant}.png"
                 screenshot_report_url(html, path, [], "annual", width, height, scale, args.browser_path)
                 outputs.append(path)
@@ -2503,8 +2509,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--report-html", type=str, default="reading_report.html", help="阅读报告 HTML 文件名")
     parser.add_argument("--no-report", action="store_true", help="不生成 HTML 报告（导出月历 PNG 时仍需要 HTML）")
     parser.add_argument("--annual", type=int, metavar="YYYY", help="导出指定年份的三张阅读盘点图")
-    parser.add_argument("--annual-style", choices=["apple", "paper"], default="apple",
-                        help="年图主题：apple 深色圆环（默认）或 paper 纸张插画")
+    parser.add_argument("--annual-style", choices=["light", "light-ring", "apple", "paper"], default="light",
+                        help="年图主题：light 浅色书封（默认）、light-ring 浅色圆环、apple 深色圆环或 paper 纸张插画")
+    parser.add_argument("--reader-name", default="", help="年度盘点图片上的署名，默认留空")
+    parser.add_argument("--annual-titles", default="", metavar="FILE", help="浅色年图第二页的显示书名，JSON 格式，原书名映射到短标题")
     parser.add_argument("--annual-format", choices=["iphone15", "portrait", "both"], default="iphone15",
                         help="年图版式：iphone15 全屏（默认）、portrait 3:4 或 both 两种")
     parser.add_argument("--export-png", choices=["none", "monthly", "long", "both"],

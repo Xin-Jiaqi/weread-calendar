@@ -64,13 +64,13 @@ weread_monthly_views.zip        PNG 打包文件
 
 ```bash
 weread-calendar --from-csv weread_export/weread_daily_reading.csv \
-  --annual 2026 --no-report --out-dir weread_export/recap
+  --annual 2026 --reader-name "小读者" --no-report --out-dir weread_export/recap
 ```
 
-默认使用深色主题，图片保存在 `annual_2026/iphone15_apple/`。导出 PNG 需要本机有 Chrome、Edge、Chromium 或 Brave。生成时会尝试从受信任的图书 CDN 读取封面，取不到时用书名排版。请在分享前检查书名和个人导入的文献。
+默认使用浅色书封主题，图片保存在 `annual_2026/iphone15_light/`。省略 `--reader-name` 时不署名。导出 PNG 需要本机有 Chrome、Edge、Chromium 或 Brave。生成时会尝试从受信任的图书 CDN 读取封面，取不到时用书名排版。请在分享前检查署名、书名和个人导入的文献。
 
-- 第一张汇总阅读时长、书与文献种数、阅读天数和最长连续阅读天数。深色主题的圆环表示从元旦到最后一个阅读日的阅读天数占比。外圈从正上方顺时针逐日排列，线越长表示读得越久。
-- 第二张按月展示阅读时间最长的书或文献。封面下方是该书在当月的阅读时长。
+- 第一张用阅读时间靠前的书封拼图，汇总阅读时长、书与文献种数、阅读天数和最长连续阅读天数。圆环主题用圆弧表示从元旦到最后一个阅读日的阅读天数占比。外圈从正上方顺时针逐日排列，线越长表示读得越久。
+- 第二张按月展示阅读时间最长的书或文献。浅色主题在每个封面下分两行标出书名和月份、当月阅读时长。标题过长时，可传入 `--annual-titles titles.json`。文件内容如 `{"示例书名：一段很长的副标题": "示例书名"}`，仅改变第二页封面下方的文字，保留原始数据和封面。
 - 第三张按日展示阅读时长与最长连续阅读的起止日期。空框表示当天无记录，最后一个阅读日之后留白。颜色按秒划分，分界为 30、60 和 120 分钟。
 
 年度统计只使用所选自然年中有日期且时长为正的记录。书目优先按书籍 ID 去重，缺失时按书名和作者区分。书目数包含读过的论文和未读完的书。跨年连续阅读只统计当年部分。重复日期会提示核对 CSV。
@@ -81,7 +81,7 @@ weread-calendar --from-csv weread_export/weread_daily_reading.csv \
 weread-calendar --annual 2026 --annual-format both --png-months 2026-11 2026-12
 ```
 
-`--annual-style apple` 为深色圆环主题，`--annual-style paper` 为纸张插画主题。`--annual-format` 可选 `iphone15`（默认，1179 × 2556）、`portrait`（1440 × 1920）或 `both`。只指定年份时跳过月历 PNG，仍可使用 `--png-months` 或 `--export-png` 选择月历。使用 `--zip-png` 会打包本次生成的所有 PNG。
+`--annual-style` 可选 `light`（默认，浅色书封）、`light-ring`（浅色圆环）、`apple`（深色圆环）或 `paper`（纸张插画）。`--annual-format` 可选 `iphone15`（默认，1179 × 2556）、`portrait`（1440 × 1920）或 `both`。只指定年份时跳过月历 PNG，仍可使用 `--png-months` 或 `--export-png` 选择月历。使用 `--zip-png` 会打包本次生成的所有 PNG。
 
 ## 常用参数
 

@@ -19,6 +19,7 @@ class Reading:
     url: str = ""
     seconds: int = 0
     days: int = 0
+    caption: str = ""
 
 
 @dataclass
@@ -77,14 +78,23 @@ def summarize(rows: list[dict], year: int) -> Year:
     return result
 
 
-def featured(data: Year) -> list[Reading]:
+def most_read(data: Year) -> list[Reading]:
+    """Use a full cover mosaic for large libraries and a single row otherwise."""
+    count = 17 if len(data.books) >= 15 else 3
+    return sorted(data.books.values(), key=lambda book: -book.seconds)[:count]
+
+
+def featured(data: Year, style: str = "paper") -> list[Reading]:
     """Only these covers are needed, even for exports containing years of history."""
     if not data.books:
         return []
     keys = {totals.most_common(1)[0][0] for totals in data.months.values()}
     keys.add(max(data.books, key=lambda key: data.books[key].seconds))
     keys.add(max(data.books, key=lambda key: (data.books[key].days, data.books[key].seconds)))
-    return [data.books[key] for key in sorted(keys)]
+    selected = [data.books[key] for key in sorted(keys)]
+    if style == "light":
+        selected.extend(book for book in most_read(data) if book not in selected)
+    return selected
 
 
 def duration(seconds: int) -> str:
@@ -175,18 +185,27 @@ def overview(data: Year) -> str:
     <section class="stats">{stats}</section>"""
 
 
-def by_month(data: Year) -> str:
+def by_month(data: Year, light: bool = False) -> str:
     grid = []
     for month in range(1, 13):
         totals = data.months.get(month)
+        title = "—"
         if totals:
             key, seconds = totals.most_common(1)[0]
-            cover = book_cover(data.books[key])
+            book = data.books[key]
+            title = escape(book.caption or book.title)
+            cover = book_cover(book)
             label = duration(seconds)
         else:
             cover = '<div class="cover blank">✦</div>'
             label = "—"
-        grid.append(f'<div class="pick">{cover}<p><b>{month:02}月</b> {label}</p></div>')
+        if light:
+            grid.append(f'<div class="pick">{cover}<b>{title}</b><span>{month}月 · {label}</span></div>')
+        else:
+            grid.append(f'<div class="pick">{cover}<p><b>{month:02}月</b> {label}</p></div>')
+    if light:
+        return f"""<h1>十二个月的书架</h1><p class="subtitle">每月读得最久的一本书或一篇文献</p>
+            <section class="picks">{''.join(grid)}</section>"""
     return f"""<h1>十二个月的书架</h1><p class="subtitle">每月读得最久的书或文献 · 单月阅读时长</p>
         <section class="picks">{''.join(grid)}</section>"""
 
@@ -228,7 +247,7 @@ def reading_days(data: Year) -> str:
                 </div></article>""")
     return f"""<h1>读书的 <em>{len(data.daily)}</em> 天</h1>
         <p class="subtitle">{dates}，连续读了 {data.streak} 天</p>
-        <div class="chart-title">每日阅读时长<span>（分钟）</span></div>
+        <section class="heatmap"><div class="chart-title">每日阅读时长<span>（分钟）</span></div>
         <section class="calendar">{calendar_grid(data)}</section>
         <div class="legend">
           <span><i class="c0"></i>无记录</span>
@@ -236,11 +255,11 @@ def reading_days(data: Year) -> str:
           <span><i class="c2"></i>30–59</span>
           <span><i class="c3"></i>60–119</span>
           <span><i class="c4"></i>≥120</span>
-        </div>
+        </div></section>
         <section class="records">{''.join(records)}</section>"""
 
 
-def activity(data: Year) -> str:
+def activity(data: Year, light: bool = False) -> str:
     """An outer tick per elapsed day and an inner arc for the share of reading days."""
     start = date(data.year, 1, 1)
     elapsed = (data.last - start).days + 1
@@ -261,7 +280,8 @@ def activity(data: Year) -> str:
         )
     total = duration(data.total)
     clock = re.sub(r"(\d+)", r"<em>\1</em>", total)
-    return f"""<h1>{data.year} 阅读回顾</h1>
+    heading = "阅读年记" if light else f"{data.year} 阅读回顾"
+    return f"""<h1>{heading}</h1>
     <div class="ring">
       <svg viewBox="0 0 640 640" fill="none">
         <defs><linearGradient id="ice" x1="0" y1="1" x2="1" y2="0">
@@ -282,13 +302,46 @@ def activity(data: Year) -> str:
     </section>"""
 
 
-def documents(data: Year, style: str = "paper"):
+def bookshelf(data: Year) -> str:
+    """Use the book jackets as a full-bleed illustration, with the longest reads near the centre."""
+    books = most_read(data)
+    if len(books) >= 15:
+        # The columns are bottom-aligned so that cropped edges do not hide the main titles.
+        layout = ((13, 6, 10), (15, 9, 2, 11), (14, 0, 3), (16, 8, 1, 12), (5, 7, 4))
+        columns = "".join(
+            "<div>" + "".join(book_cover(books[i]) for i in group if i < len(books)) + "</div>" for group in layout
+        )
+        artwork = f'<div class="mosaic">{columns}</div>'
+    else:
+        artwork = '<div class="few">' + "".join(book_cover(b) for b in books) + "</div>"
+    clock = re.sub(r"(\d+)", r"<em>\1</em>", duration(data.total))
+    return f"""<div class="art">{artwork}</div>
+        <h1>阅读年记</h1>
+        <section class="clock"><small>累计阅读</small>{clock}</section>
+        <section class="stats">
+          <div><em>{len(data.daily)}</em> 天<small>阅读天数</small></div>
+          <div><em>{len(data.books) or "—"}</em> 种<small>书与文献</small></div>
+          <div><em>{data.streak}</em> 天<small>最长连续阅读</small></div>
+        </section>"""
+
+
+def documents(data: Year, style: str = "paper", reader_name: str = ""):
     """One static page per PNG, safe to render without network or JavaScript."""
     dark = style == "apple"
+    light = style in ("light", "light-ring")
+    reader = escape(reader_name.strip())
+    theme = LIGHT if light else DARK if dark else ""
+    if style == "light" and not data.books:
+        style = "light-ring"
+    if style == "light-ring":
+        theme += LIGHT_RING
+    cover = {"light": bookshelf, "apple": activity, "light-ring": lambda year: activity(year, True), "paper": overview}[
+        style
+    ]
     for number, (name, render) in enumerate(
         [
-            ("overview", activity if dark else overview),
-            ("months", by_month),
+            ("overview", cover),
+            ("months", lambda year: by_month(year, light)),
             ("days", reading_days),
         ],
         start=1,
@@ -296,15 +349,21 @@ def documents(data: Year, style: str = "paper"):
         heading = "A YEAR IN BOOKS" if number == 1 else f"{data.year}　/　阅读年记"
         if dark:
             heading = "年度阅读" if number == 1 else f"{data.year} 阅读回顾"
+        label = "微信读书" if not reader else f"微信读书 · {reader}"
+        if light:
+            label = f"{reader}的 {data.year}" if reader else str(data.year)
+            header = f"<header><span>{label}</span></header>"
+            footer = f"<footer><span>微信读书</span><span>截至 {data.last:%Y.%m.%d}</span></footer>"
+        else:
+            header = f"<header><span>{label}</span><b>✦</b><span>{heading}</span></header>"
+            footer = f"<footer><span>记录至 {data.last:%Y.%m.%d}</span><b>✦</b><span>{number:02} &nbsp; / &nbsp; 03</span></footer>"
         yield (
             f"{number:02}_{name}",
             f"""<!doctype html><html lang="zh-CN"><head>
         <meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
-        <style>{STYLE}{DARK if dark else ""}</style></head><body class="{name}">
-        <header><span>微信读书</span><b>✦</b><span>{heading}</span></header>
-        {render(data)}
-        <footer><span>记录至 {data.last:%Y.%m.%d}</span><b>✦</b><span>{number:02} &nbsp; / &nbsp; 03</span></footer>
+        <style>{STYLE}{theme}</style></head><body class="{name}">
+        {header}{render(data)}{footer}
         </body></html>""",
         )
 
@@ -498,5 +557,147 @@ article p {font-weight:600}
   article {padding:0 10px; gap:37px}
   article small {font-size:25px}
   article strong {font-size:37px}
+}
+"""
+
+LIGHT_RING = """
+body.overview {background:linear-gradient(#fffbf6,#fff5ed 37%,#fff 69%)}
+.overview h1 {padding:63px 0 0; font-size:49px}
+.ring {width:461px; margin:14px auto 0; position:relative}
+.ring svg {display:block; width:100%}
+.ring #ice stop:nth-child(1) {stop-color:#ffbb28}
+.ring #ice stop:nth-child(2) {stop-color:#ff6b00}
+.ring #ice stop:nth-child(3) {stop-color:#ff3650}
+.ring circle:first-of-type {stroke:#ffe3d0}
+.ring path {stroke:#fb7414}
+.ring path[stroke="#334051"] {stroke:#d8ceca}
+.ring-label {position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center;
+  font-size:21px; color:var(--muted); font-weight:500}
+.ring-label strong {font-size:100px; color:var(--ink); font-weight:720; line-height:1.15; letter-spacing:-.05em;
+  padding-right:5px; padding-bottom:5px}
+.clock {margin-top:11px}
+.clock em {font-size:73px}
+.stats {margin-top:36px}
+.stats div {width:42%}
+.stats small {margin:0 0 13px}
+@media (max-aspect-ratio:1/2) {
+  .overview h1 {padding-top:186px; font-size:76px}
+  .ring {width:695px; margin-top:55px}
+  .ring-label {font-size:32px}
+  .ring-label strong {font-size:158px; padding-right:9px; padding-bottom:13px}
+  .clock {margin-top:58px}
+  .clock em {font-size:115px}
+  .stats {margin-top:70px}
+  .stats div {width:48%}
+  .stats small {margin-bottom:21px}
+  .stats em {font-size:76px}
+}
+"""
+
+LIGHT = """
+body,body.overview,body.days {
+  --ink:#1c1b19; --muted:#6b6965; --accent:#ae5025; --rule:#dcdad6;
+  --ui:-apple-system,BlinkMacSystemFont,system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  --num:var(--ui); --red:var(--accent);
+  background:linear-gradient(162deg,#f8f6f2,#fffefa 47%,#fff); color:var(--ink);
+  font:400 20px var(--ui); letter-spacing:-.015em; font-optical-sizing:auto;
+}
+header,footer {left:49px; right:49px; padding:0; border:0; letter-spacing:0}
+header {top:33px; color:var(--accent); font-size:20px; font-weight:600}
+header span {text-overflow:ellipsis; white-space:nowrap; overflow:hidden}
+footer {bottom:26px; font-size:16px; font-weight:450; color:var(--muted)}
+h1,.overview h1,.days h1 {text-align:left; margin-left:47px; font:700 49px/1.18 var(--serif);
+  letter-spacing:-.015em; padding:66px 0 0}
+.subtitle {text-align:left; margin:9px 0 0 49px; font-size:19px; color:var(--muted); letter-spacing:0}
+.cover {border-radius:2px 5px 5px 2px; box-shadow:0 2px 2px #120f0a12,0 8px 12px -4px #20160a38}
+.cover:after {box-shadow:inset 0 0 0 1px #0000000e;
+  background:linear-gradient(90deg,#0001,#fff2 1%,#0002 3%,#fff2 4.8%,transparent 8%)}
+.type {font-family:"Times New Roman",serif; color:white; background:linear-gradient(145deg,#56718b,#21384d)}
+.type b {color:#c7d9eb}
+.overview:has(.art) {background:linear-gradient(#f2efea,#fffefa 62%,white)}
+.overview:has(.art) header {top:443px}
+.art {height:418px; position:relative}
+.mosaic {display:flex; gap:15px; justify-content:center; position:absolute; width:100%;
+  left:-18px; bottom:55px; align-items:flex-end; transform:rotate(-11deg)}
+.mosaic > div {flex-shrink:0}
+.mosaic > div:nth-child(2n) {transform:translateY(-57px)}
+.mosaic .cover {width:121px; height:174px; margin-top:15px;
+  box-shadow:0 1px 3px #32271620,0 12px 19px -8px #2a200f65,0 4px 6px -2px #46321d28}
+.mosaic .type {font-size:16px; padding:15px}
+.few {display:flex; height:100%; align-items:center; justify-content:center; gap:26px}
+.few .cover {width:25%; height:auto; aspect-ratio:250/360; margin:0}
+.overview h1 {font-size:57px; padding-top:58px}
+.clock {font:500 27px/1.1 var(--ui); text-align:left; margin:29px 0 0 47px}
+.clock em,.stats em {font-weight:620; font-style:normal; color:var(--ink); letter-spacing:-.046em}
+.clock em {font-size:86px; margin-right:9px}
+.clock em+em {margin-left:18px}
+.stats {margin:47px 49px 0; font-weight:500; width:auto; font-size:20px; text-align:left; justify-content:space-between}
+.stats div {width:auto}
+.stats div+div {border:none}
+.stats em {font-size:49px}
+.stats small,.clock small {display:block; color:var(--muted); font-size:19px; font-weight:450;
+  letter-spacing:0; margin-top:11px}
+.clock small {margin:0 0 9px; font-weight:500}
+.picks {margin:32px 32px 0; row-gap:29px; grid-template-columns:repeat(4,minmax(0,1fr))}
+.pick .cover {width:102px; height:146px}
+.pick .type {font-size:11px; padding:9px 7px 0 10px}
+.pick > b,.pick > span {display:block; font:600 17px/1.22 var(--ui); white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; margin:11px 3px 0}
+.pick > span {font-weight:400; margin-top:5px; font-size:14.5px; color:var(--muted)}
+.days h1 em {font:600 1.04em/1 var(--ui); letter-spacing:-.04em; vertical-align:baseline}
+.heatmap {margin:32px 48px 0}
+.chart-title,.calendar,.legend {margin:0}
+.chart-title {font-weight:600; font-size:19px}
+.chart-title span,.calendar .ticks,article small {color:var(--muted)}
+.calendar {margin-top:8px}
+.calendar div {height:26px; grid-template-columns:43px repeat(31,1fr)}
+.calendar i {width:14px; height:19px; border-radius:3px}
+.c0 {border:1px solid #c7beb2}
+.c1 {background:#f7d9bc} .c2 {background:#efab74} .c3 {background:#dc7034} .c4 {background:#923715}
+.legend {margin-top:18px; font-size:16px; font-weight:500; color:#504d48}
+.legend i {border-radius:4px; height:10px}
+.records {margin:30px 47px 0; padding-top:33px; border-color:var(--rule)}
+article .cover {width:88px; height:127px}
+article strong {font:600 25px/1.2 var(--ui); margin:7px 0}
+article p {font-weight:550; color:var(--accent)}
+@media (max-aspect-ratio:1/2) {
+  header,footer {left:55px; right:55px}
+  header {top:129px; font-size:29px}
+  footer {bottom:94px; font-size:24px}
+  h1,.days h1 {font-size:72px; margin-left:52px; padding-top:184px}
+  .subtitle {margin:15px 0 0 55px; font-size:27px}
+  .art {height:840px}
+  .overview:has(.art) header {top:885px; font-size:34px}
+  .overview h1 {margin-left:51px; font-size:96px; padding-top:107px}
+  .mosaic {left:0; bottom:100px; gap:22px}
+  .mosaic .cover {width:186px; height:267px; margin-top:22px; border-radius:3px 8px 8px 3px}
+  .mosaic > div:nth-child(2n) {transform:translateY(-106px)}
+  .mosaic .type {font-size:19px; padding:22px}
+  .clock {margin:58px 0 0 52px; font-size:40px}
+  .clock em {font-size:127px; margin-right:12px}
+  .clock em+em {margin-left:25px}
+  .stats {margin:86px 55px 0; font-size:27px}
+  .stats em {font-size:67px}
+  .stats small,.clock small {font-size:26px; margin-top:17px}
+  .clock small {margin:0 0 12px}
+  .picks {margin:46px 38px 0; row-gap:32px; grid-template-columns:repeat(3,minmax(0,1fr))}
+  .pick .cover {width:130px; height:186px}
+  .pick .type {font-size:14.5px; padding:12px 8px 0 14px}
+  .pick > b {font-size:25px; margin-top:15px}
+  .pick > span {font-size:21.5px; margin-top:6px}
+  .heatmap {margin:65px 54px 0}
+  .chart-title {font-size:29px}
+  .calendar {margin-top:15px}
+  .calendar div {height:37px; grid-template-columns:55px repeat(31,1fr)}
+  .calendar .ticks {font-size:22px; height:43px}
+  .calendar i {width:15.5px; height:27px; border-radius:4px}
+  .legend {margin-top:25px; font-size:24px}
+  .legend i {height:13px; margin-bottom:12px}
+  .records {flex-direction:row; margin:62px 55px 0; padding-top:50px; gap:28px; text-align:center}
+  article {width:calc(50% - 14px); flex-direction:column; padding:0; gap:25px}
+  article .cover {width:142px; height:204px}
+  article small {font-size:23px}
+  article strong {font-size:32px; margin:10px 0}
+  article p {font-size:26px}
 }
 """
