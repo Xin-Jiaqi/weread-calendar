@@ -2541,7 +2541,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--save-monthly", action="store_true", help="额外保存按月汇总 CSV")
     parser.add_argument("--monthly-csv", type=str, default="weread_monthly_summary.csv", help="按月汇总 CSV 文件名")
     parser.add_argument("--save-raw", action="store_true", help="保存接口返回的原始 JSON，方便排查")
-    parser.add_argument("--allow-partial", action="store_true", help="允许部分书籍请求失败时仍返回成功退出码")
+    parser.add_argument("--allow-partial", action="store_true", help="书单来源或单本请求部分失败时允许成功退出，全部失败仍返回非零")
     parser.add_argument("--save-debug", action="store_true", help="额外保存无明细书单和错误书单 CSV")
     parser.add_argument("--book-source", choices=["all", "notebook", "shelf", "readdata"], default="all", help="书单来源")
     parser.add_argument("--diagnose-books", nargs="*", default=[], help="按书名关键词检查这些书是否进入抓取书单")
@@ -3075,7 +3075,9 @@ def run(args: argparse.Namespace) -> None:
     print(f"没有 readDetail.data 的书：{len(no_detail_books)}")
     print(f"请求失败的书：{len(error_books)}")
     print(f"有总时长但无法落到日期的时长：{format_duration(undated_gap_seconds)}")
-    if error_books and not args.allow_partial:
+    if source_failures:
+        print(f"请求失败的书单来源：{len(source_failures)}")
+    if status == "failure" or (status == "partial" and not args.allow_partial):
         raise SystemExit(1)
 
 

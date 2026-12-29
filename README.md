@@ -117,7 +117,7 @@ python weread_export_fixed_v13.py --png-months 2025-04 2025-05
 python weread_export_fixed_v13.py --zip-png
 ```
 
-如果任何书籍请求失败，程序仍会保留已经完成的输出，但默认返回非零退出码。只有明确接受不完整结果时才使用 `--allow-partial`。
+部分书单来源或书籍请求失败时，程序保留已完成的输出，记录 `partial` 并默认返回非零退出码。使用 `--allow-partial` 可以接受这类结果。所有书籍请求都失败时，状态为 `failure`，始终返回非零退出码。
 
 仓库的离线端到端测试使用 `tests/fixtures/synthetic_daily_reading.csv`，其中书名、作者和 ID 均为虚构内容，不包含真实用户数据。
 
