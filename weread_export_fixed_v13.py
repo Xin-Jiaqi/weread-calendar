@@ -1355,7 +1355,7 @@ def normalize_report_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(report_rows, key=lambda item: item["date"])
 
 
-def generate_reading_report_html(rows: List[Dict[str, Any]], output_path: Path) -> None:
+def generate_reading_report_html(rows: List[Dict[str, Any]], output_path: Path) -> List[Dict[str, Any]]:
     report_rows = normalize_report_rows(rows)
     if not report_rows:
         raise RuntimeError("没有可用于生成报告的每日阅读数据。")
@@ -1801,7 +1801,9 @@ def generate_reading_report_html(rows: List[Dict[str, Any]], output_path: Path) 
       const totalMinutes = rows.reduce((sum, row) => sum + row.totalMinutes, 0);
       const bookCount = unique(rows.flatMap(row => row.books.map(book => book.title).filter(Boolean))).length;
       const top = topBooks(rows).slice(0, 5);
-      const insights = monthInsights(rows, daysInMonth, totalMinutes, bookCount);
+      const asOf = "__GENERATED__".slice(0, 10);
+      const elapsed = month === asOf.slice(0, 7) ? Number(asOf.slice(-2)) : daysInMonth;
+      const insights = monthInsights(rows, elapsed, totalMinutes, bookCount, elapsed < daysInMonth);
       const ribbonPlan = planRibbons(year, monthNumber, weekCount, rowsByDate);
       const weekBlocks = [];
 
@@ -1861,13 +1863,13 @@ def generate_reading_report_html(rows: List[Dict[str, Any]], output_path: Path) 
       const safety = 12;
       return Math.max(132, Math.min(240, dateH + ribbonSpace + coverH + durationH + gaps + padding + safety));
     }
-    function monthInsights(rows, daysInMonth, totalMinutes, bookCount) {
+    function monthInsights(rows, daysInMonth, totalMinutes, bookCount, current) {
       const bestDay = rows.reduce((best, row) => !best || row.totalMinutes > best.totalMinutes ? row : best, null);
       const topBook = topBooks(rows)[0] || null;
       const density = daysInMonth ? Math.round(rows.length / daysInMonth * 100) : 0;
       return [
         { label: "本月阅读", value: minutesToDuration(totalMinutes) || "0分钟", note: `${rows.length}天 · ${bookCount}本`, primary: true },
-        { label: "阅读密度", value: `${density}%`, note: `${rows.length}/${daysInMonth} 个自然日` },
+        { label: current ? `阅读密度 · 截至${daysInMonth}日` : "阅读密度", value: `${density}%`, note: `${rows.length}/${daysInMonth} 个自然日` },
         { label: "最长一天", value: bestDay ? `${Number(bestDay.day)}日` : "-", note: bestDay ? `${bestDay.duration} · ${bestDay.topBook}` : "" },
         { label: "阅读最久", value: topBook ? minutesToDuration(topBook.minutes) : "-", note: topBook ? topBook.title : "" }
       ].filter(item => item.value && item.value !== "-");
@@ -1902,6 +1904,12 @@ def generate_reading_report_html(rows: List[Dict[str, Any]], output_path: Path) 
       span.textContent = String(title || "").trim().slice(0, 1) || "书";
       return span;
     }
+    document.addEventListener("error", event => {
+      const image = event.target;
+      if (image instanceof HTMLImageElement && image.matches(".cover, .book-cover")) {
+        image.replaceWith(makeCoverFallback(image.className, image.alt, "#607d8b"));
+      }
+    }, true);
     function planRibbons(year, monthNumber, weekCount, rowsByDate) {
       const ribbons = [];
       const htmlByWeek = {};
@@ -2278,6 +2286,7 @@ def generate_reading_report_html(rows: List[Dict[str, Any]], output_path: Path) 
     html = html.replace("__GENERATED__", generated_at)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html, encoding="utf-8")
+    return report_rows
 
 
 def report_months_from_rows(rows: List[Dict[str, Any]]) -> List[str]:
@@ -2326,7 +2335,40 @@ def screenshot_report_url(html_path: Path, output_path: Path, months: List[str],
     output_path.parent.mkdir(parents=True, exist_ok=True)
     command = [browser, "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--window-size={width},{height}", f"--force-device-scale-factor={scale}", f"--screenshot={output_path}", url]
     subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    trim_png_whitespace(output_path)
+    if export_mode != "annual":
+        trim_png_whitespace(output_path)
+
+
+def export_annual_pngs(report_rows: List[Dict[str, Any]], args: argparse.Namespace) -> List[Path]:
+    from weread_annual import documents, featured, summarize
+
+    data = summarize(report_rows, args.annual)
+    cache = {}
+    for book in featured(data):
+        url = normalize_cover_url(book.url)
+        if url:
+            # WeRead calendar thumbnails are only 70px wide. Prefer the larger edition.
+            large = re.sub(r"/s_(?=[^/]+$)", "/t6_", url)
+            if large != url:
+                book.cover = image_url_to_data_uri(large, cache) or book.cover
+            if not book.cover:
+                book.cover = image_url_to_data_uri(url, cache)
+
+    outputs = []
+    sizes = {"iphone15": (786, 1704, 1.5), "portrait": (720, 960, 2.0)}
+    formats = sizes if args.annual_format == "both" else [args.annual_format]
+    directory = Path(args.out_dir) / f"annual_{data.year}"
+    with tempfile.TemporaryDirectory(prefix="weread_annual_") as tmp:
+        for name, document in documents(data, args.annual_style):
+            html = Path(tmp) / f"{name}.html"
+            html.write_text(document, encoding="utf-8")
+            for layout in formats:
+                width, height, scale = sizes[layout]
+                variant = f"{layout}_apple" if args.annual_style == "apple" else layout
+                path = directory / variant / f"weread_{data.year}_{name}_{variant}.png"
+                screenshot_report_url(html, path, [], "annual", width, height, scale, args.browser_path)
+                outputs.append(path)
+    return outputs
 
 
 def trim_png_whitespace(path: Path, margin: int = 24) -> None:
@@ -2459,8 +2501,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-csv", type=str, default="weread_daily_reading.csv", help="每日阅读 CSV 文件名")
     parser.add_argument("--from-csv", type=str, default="", help="只从已有每日阅读 CSV 生成 HTML 报告，不重新登录抓取")
     parser.add_argument("--report-html", type=str, default="reading_report.html", help="阅读报告 HTML 文件名")
-    parser.add_argument("--no-report", action="store_true", help="只导出 CSV，不生成 HTML 报告")
-    parser.add_argument("--export-png", choices=["none", "monthly", "long", "both"], default="monthly", help="从 HTML 报告导出 PNG；默认 monthly，自动输出每月 PNG 文件夹")
+    parser.add_argument("--no-report", action="store_true", help="不生成 HTML 报告（导出月历 PNG 时仍需要 HTML）")
+    parser.add_argument("--annual", type=int, metavar="YYYY", help="导出指定年份的三张阅读盘点图")
+    parser.add_argument("--annual-style", choices=["apple", "paper"], default="apple",
+                        help="年图主题：apple 深色圆环（默认）或 paper 纸张插画")
+    parser.add_argument("--annual-format", choices=["iphone15", "portrait", "both"], default="iphone15",
+                        help="年图版式：iphone15 全屏（默认）、portrait 3:4 或 both 两种")
+    parser.add_argument("--export-png", choices=["none", "monthly", "long", "both"],
+                        help="月历 PNG 模式，默认 monthly；单独指定 --annual 时默认 none")
     parser.add_argument("--png-dir", type=str, default="monthly_png", help="PNG 输出目录，默认在 out-dir 下")
     parser.add_argument("--png-months", nargs="*", default=[], help="只导出指定月份，例如 --png-months 2025-04 2026-04")
     parser.add_argument("--png-start", type=str, default="", help="PNG 导出起始月份，例如 2025-01")
@@ -2469,7 +2517,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--png-month-height", type=int, default=0, help="单月 PNG 视窗高度；0 表示自动计算")
     parser.add_argument("--png-max-height", type=int, default=32000, help="长图 PNG 最大视窗高度")
     parser.add_argument("--png-scale", type=float, default=1.0, help="PNG 设备缩放倍率，2 会更清晰但文件更大")
-    parser.add_argument("--zip-png", action="store_true", help="配合 --export-png 使用，把导出的月历 PNG 自动打包成 zip")
+    parser.add_argument("--zip-png", action="store_true", help="将本次导出的月历和年度 PNG 打包成 ZIP")
     parser.add_argument("--zip-name", type=str, default="weread_monthly_views.zip", help="PNG 打包文件名，默认 weread_monthly_views.zip")
     parser.add_argument("--include-empty-days", action="store_true", help="补齐没有阅读记录的日期，适合做日历视图")
     parser.add_argument("--reading-days-only", action="store_true", help=argparse.SUPPRESS)
@@ -2816,6 +2864,42 @@ def launch_gui() -> None:
     root.mainloop()
 
 
+def write_visuals(
+    rows: List[Dict[str, Any]], args: argparse.Namespace, report_html: Path
+) -> tuple[List[Dict[str, str]], int]:
+    """Use the same normalized rows for online and CSV exports."""
+    out_dir = Path(args.out_dir)
+    outputs = []
+    if args.export_png is None:
+        selected = args.png_months or args.png_start or args.png_end
+        args.export_png = "none" if args.annual is not None and not selected else "monthly"
+    if not args.no_report or args.export_png != "none":
+        normalized = generate_reading_report_html(rows, report_html)
+        outputs.append({"kind": "html_report", "path": output_reference(report_html, out_dir)})
+        print(f"- HTML 报告：{report_html}")
+    elif args.annual is not None:
+        normalized = normalize_report_rows(rows)
+    elif args.from_csv:
+        raise ValueError("请至少选择一种输出：HTML、月历 PNG 或年度盘点。")
+    else:
+        return [], 0
+
+    images = export_report_pngs(report_html, rows, args)
+    if images:
+        print(f"- 月历 PNG：{images[0].parent}")
+    if args.annual is not None:
+        posters = export_annual_pngs(normalized, args)
+        print(f"- 年度盘点：{posters[0].parent.parent}")
+        images.extend(posters)
+    outputs.extend({"kind": "png", "path": output_reference(path, out_dir)} for path in images)
+    if args.zip_png and images:
+        archive = create_zip_archive(images, out_dir / args.zip_name)
+        if archive:
+            outputs.append({"kind": "png_archive", "path": output_reference(archive, out_dir)})
+            print(f"- PNG 压缩包：{archive}")
+    return outputs, len(normalized)
+
+
 def run(args: argparse.Namespace) -> None:
     if args.gui:
         launch_gui()
@@ -2837,22 +2921,7 @@ def run(args: argparse.Namespace) -> None:
         if not csv_path.is_absolute():
             csv_path = Path.cwd() / csv_path
         rows = read_daily_csv(csv_path)
-        generate_reading_report_html(rows, report_html)
-        png_outputs = export_report_pngs(report_html, rows, args)
-        zip_output = None
-        if args.zip_png and png_outputs:
-            zip_path = Path(args.zip_name)
-            if not zip_path.is_absolute():
-                zip_path = Path(args.out_dir) / zip_path
-            zip_output = create_zip_archive(png_outputs, zip_path)
-        outputs = [{"kind": "html_report", "path": output_reference(report_html, out_dir)}]
-        outputs.extend(
-            {"kind": "png", "path": output_reference(path, out_dir)}
-            for path in png_outputs
-        )
-        if zip_output:
-            outputs.append({"kind": "png_archive", "path": output_reference(zip_output, out_dir)})
-        normalized_rows = normalize_report_rows(rows)
+        outputs, row_count = write_visuals(rows, args, report_html)
         write_run_manifest(
             manifest_path,
             build_run_manifest(
@@ -2865,7 +2934,7 @@ def run(args: argparse.Namespace) -> None:
                 },
                 counts={
                     "input_rows": len(rows),
-                    "report_rows": len(normalized_rows),
+                    "report_rows": row_count,
                     "failed_items": 0,
                 },
                 outputs=outputs,
@@ -2873,12 +2942,7 @@ def run(args: argparse.Namespace) -> None:
         )
         print("报告生成完成：")
         print(f"- 来源 CSV：{csv_path}")
-        print(f"- HTML 报告：{report_html}")
         print(f"- 完成度 manifest：{manifest_path}")
-        if png_outputs:
-            print(f"- PNG 输出：{png_outputs[0].parent}")
-        if zip_output:
-            print(f"- PNG 压缩包：{zip_output}")
         return
 
     cookie_string = get_cookie_string(args, out_dir)
@@ -2923,18 +2987,7 @@ def run(args: argparse.Namespace) -> None:
         output_csv = out_dir / output_csv
     write_csv(output_csv, daily_rows, daily_fields)
 
-    report_generated = not args.no_report or args.export_png != "none"
-    if report_generated:
-        generate_reading_report_html(daily_rows, report_html)
-    png_outputs: List[Path] = []
-    zip_output = None
-    if args.export_png != "none":
-        png_outputs = export_report_pngs(report_html, daily_rows, args)
-        if args.zip_png and png_outputs:
-            zip_path = Path(args.zip_name)
-            if not zip_path.is_absolute():
-                zip_path = out_dir / zip_path
-            zip_output = create_zip_archive(png_outputs, zip_path)
+    visual_outputs, _ = write_visuals(daily_rows, args, report_html)
 
     if args.save_monthly:
         monthly_csv = Path(args.monthly_csv)
@@ -2962,11 +3015,7 @@ def run(args: argparse.Namespace) -> None:
         for row in source_failures
     )
     outputs = [{"kind": "daily_csv", "path": output_reference(output_csv, out_dir)}]
-    if report_generated:
-        outputs.append({"kind": "html_report", "path": output_reference(report_html, out_dir)})
-    outputs.extend({"kind": "png", "path": output_reference(path, out_dir)} for path in png_outputs)
-    if zip_output:
-        outputs.append({"kind": "png_archive", "path": output_reference(zip_output, out_dir)})
+    outputs.extend(visual_outputs)
     if args.save_monthly:
         outputs.append({"kind": "monthly_csv", "path": output_reference(monthly_csv, out_dir)})
     write_run_manifest(
@@ -2991,12 +3040,6 @@ def run(args: argparse.Namespace) -> None:
     print("\n导出完成：")
     print(f"- 每日阅读 CSV：{output_csv}")
     print(f"- 完成度 manifest：{manifest_path}")
-    if not args.no_report:
-        print(f"- HTML 报告：{report_html}")
-    if png_outputs:
-        print(f"- PNG 输出：{png_outputs[0].parent}")
-    if zip_output:
-        print(f"- PNG 压缩包：{zip_output}")
     if args.save_monthly:
         print(f"- 按月汇总 CSV：{monthly_csv}")
     if args.save_debug:

@@ -8,6 +8,7 @@
 - 每日阅读 CSV
 - 交互式 HTML 阅读报告
 - 每月阅读日历 PNG
+- 年度阅读盘点 PNG，支持 iPhone 15 全屏和 3:4 竖版
 - PNG 打包 ZIP
 
 适合用来做个人阅读复盘、年度总结、Obsidian 记录、GitHub 项目展示或社交平台分享。
@@ -56,6 +57,31 @@ weread_monthly_views.zip        PNG 打包文件
 ```
 
 `weread_run_manifest.json` 使用 schema `1.0`，状态为 `complete`、`partial` 或 `failure`。它只记录输入文件名/哈希、汇总计数、失败 item ID、错误类别和相对输出路径，不写入 Cookie、书名、作者、原始接口响应或本地绝对路径。可用 `--manifest` 修改文件名或路径。
+
+## 年度阅读盘点
+
+用已有的每日 CSV 生成三张分享图，无需重新登录。单独指定输出目录可以保留原来的运行清单。
+
+```bash
+weread-calendar --from-csv weread_export/weread_daily_reading.csv \
+  --annual 2026 --no-report --out-dir weread_export/recap
+```
+
+默认使用深色主题，图片保存在 `annual_2026/iphone15_apple/`。导出 PNG 需要本机有 Chrome、Edge、Chromium 或 Brave。生成时会尝试从受信任的图书 CDN 读取封面，取不到时用书名排版。请在分享前检查书名和个人导入的文献。
+
+- 第一张汇总阅读时长、书与文献种数、阅读天数和最长连续阅读天数。深色主题的圆环表示从元旦到最后一个阅读日的阅读天数占比。外圈从正上方顺时针逐日排列，线越长表示读得越久。
+- 第二张按月展示阅读时间最长的书或文献。封面下方是该书在当月的阅读时长。
+- 第三张按日展示阅读时长与最长连续阅读的起止日期。空框表示当天无记录，最后一个阅读日之后留白。颜色按秒划分，分界为 30、60 和 120 分钟。
+
+年度统计只使用所选自然年中有日期且时长为正的记录。书目优先按书籍 ID 去重，缺失时按书名和作者区分。书目数包含读过的论文和未读完的书。跨年连续阅读只统计当年部分。重复日期会提示核对 CSV。
+
+直接扫码更新，同时生成两种尺寸的年图和指定月份的月历。
+
+```bash
+weread-calendar --annual 2026 --annual-format both --png-months 2026-11 2026-12
+```
+
+`--annual-style apple` 为深色圆环主题，`--annual-style paper` 为纸张插画主题。`--annual-format` 可选 `iphone15`（默认，1179 × 2556）、`portrait`（1440 × 1920）或 `both`。只指定年份时跳过月历 PNG，仍可使用 `--png-months` 或 `--export-png` 选择月历。使用 `--zip-png` 会打包本次生成的所有 PNG。
 
 ## 常用参数
 
