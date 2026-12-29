@@ -7,6 +7,7 @@ import math
 import random
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from html import escape
@@ -18,8 +19,12 @@ class Reading:
     cover: str = ""
     url: str = ""
     seconds: int = 0
-    days: int = 0
+    dates: set[date] = field(default_factory=set)
     caption: str = ""
+
+    @property
+    def days(self) -> int:
+        return len(self.dates)
 
 
 @dataclass
@@ -30,6 +35,7 @@ class Year:
     months: dict[int, Counter] = field(default_factory=dict)
     streak: int = 0
     streak_end: date | None = None
+    cover_replacements: dict[str, str] = field(default_factory=dict)
 
     @property
     def last(self) -> date:
@@ -38,6 +44,18 @@ class Year:
     @property
     def total(self) -> int:
         return sum(self.daily.values())
+
+
+def longest_streak(dates: Iterable[date]) -> tuple[int, date | None]:
+    """Given distinct reading dates, keep the earliest run when lengths tie."""
+    previous, end = None, None
+    streak = longest = 0
+    for day in sorted(dates):
+        streak = streak + 1 if previous and (day - previous).days == 1 else 1
+        if streak > longest:
+            longest, end = streak, day
+        previous = day
+    return longest, end
 
 
 def summarize(rows: list[dict], year: int) -> Year:
@@ -50,7 +68,6 @@ def summarize(rows: list[dict], year: int) -> Year:
         if day in result.daily:
             raise ValueError(f"{day} 有重复的每日汇总，请先核对 CSV。")
         result.daily[day] = row["totalSeconds"]
-        seen = set()
         for entry in row["books"]:
             title = entry["title"].strip()
             raw = entry.get("seconds")
@@ -62,26 +79,60 @@ def summarize(rows: list[dict], year: int) -> Year:
             book = result.books.setdefault(key, Reading(title))
             book.cover = book.cover or str(entry.get("coverData") or "")
             book.url = book.url or str(entry.get("cover") or "")
-            book.days += int(key not in seen)
+            book.dates.add(day)
             book.seconds += seconds
             result.months.setdefault(day.month, Counter())[key] += seconds
-            seen.add(key)
 
     if not result.daily:
         raise ValueError(f"{year} 年没有有效的阅读时长。")
-    previous, streak = None, 0
-    for day in sorted(result.daily):
-        streak = streak + 1 if previous and (day - previous).days == 1 else 1
-        if streak > result.streak:
-            result.streak, result.streak_end = streak, day
-        previous = day
+    result.streak, result.streak_end = longest_streak(result.daily)
     return result
 
 
 def most_read(data: Year) -> list[Reading]:
     """Use a full cover mosaic for large libraries and a single row otherwise."""
     count = 17 if len(data.books) >= 15 else 3
-    return sorted(data.books.values(), key=lambda book: -book.seconds)[:count]
+    books = sorted(data.books.values(), key=lambda book: -book.seconds)[:count]
+    if not data.cover_replacements:
+        return books
+    # Resolve all substitutions against the original layout so a jacket can move to another slot.
+    by_title = {book.title: book for book in data.books.values()}
+    if data.cover_replacements.keys() - {book.title for book in books}:
+        raise ValueError("要替换的书不在原始封面拼图中。")
+    if set(data.cover_replacements.values()) - by_title.keys():
+        raise ValueError("新的封面书目不在当年的阅读记录中。")
+    result = [by_title[data.cover_replacements[b.title]] if b.title in data.cover_replacements else b for b in books]
+    if len({id(book) for book in result}) != len(result):
+        raise ValueError("替换后有重复的封面，请同时指定原位置要换成的书。")
+    return result
+
+
+@dataclass(frozen=True)
+class Highlight:
+    book: Reading
+    label: str
+    amount: str
+    detail: str = ""
+
+
+def highlights(data: Year, light: bool) -> list[Highlight]:
+    """Rank each metric over the whole year. Only days spent on this title count towards its mean."""
+    books = data.books.values()
+    if not books:
+        return []
+    longest = max(books, key=lambda book: book.seconds)
+    frequent = max(books, key=lambda book: (book.days, book.seconds))
+    records = [Highlight(longest, "阅读时间最长", duration(longest.seconds), f"共读了 {longest.days} 天")]
+    if frequent is not longest:
+        run, _ = longest_streak(frequent.dates)
+        records.append(Highlight(frequent, "阅读天数最多", f"{frequent.days} 天", f"最长连读 {run} 天"))
+    if light:
+        best = max(books, key=lambda book: (book.seconds / book.days, book.days))
+        if best is not longest and best is not frequent:
+            consecutive = best.days > 1 and (max(best.dates) - min(best.dates)).days + 1 == best.days
+            detail = f"连续读了 {best.days} 天" if consecutive else f"共读了 {best.days} 天"
+            records.append(Highlight(best, "日均阅读最久", duration(best.seconds // best.days), detail))
+    return records
 
 
 def featured(data: Year, style: str = "paper") -> list[Reading]:
@@ -89,9 +140,10 @@ def featured(data: Year, style: str = "paper") -> list[Reading]:
     if not data.books:
         return []
     keys = {totals.most_common(1)[0][0] for totals in data.months.values()}
-    keys.add(max(data.books, key=lambda key: data.books[key].seconds))
-    keys.add(max(data.books, key=lambda key: (data.books[key].days, data.books[key].seconds)))
     selected = [data.books[key] for key in sorted(keys)]
+    selected.extend(
+        item.book for item in highlights(data, style in ("light", "light-ring")) if item.book not in selected
+    )
     if style == "light":
         selected.extend(book for book in most_read(data) if book not in selected)
     return selected
@@ -204,7 +256,7 @@ def by_month(data: Year, light: bool = False) -> str:
         else:
             grid.append(f'<div class="pick">{cover}<p><b>{month:02}月</b> {label}</p></div>')
     if light:
-        return f"""<h1>十二个月的书架</h1><p class="subtitle">每月读得最久的一本书或一篇文献</p>
+        return f"""<h1>十二个月的书架</h1><p class="subtitle">每月读得最久的一本书</p>
             <section class="picks">{''.join(grid)}</section>"""
     return f"""<h1>十二个月的书架</h1><p class="subtitle">每月读得最久的书或文献 · 单月阅读时长</p>
         <section class="picks">{''.join(grid)}</section>"""
@@ -226,37 +278,35 @@ def calendar_grid(data: Year) -> str:
     return "".join(rows)
 
 
-def reading_days(data: Year) -> str:
+def reading_days(data: Year, light: bool = False) -> str:
     end = data.streak_end
     start = end - timedelta(days=data.streak - 1)
     dates = f"{start.month} 月 {start.day} 日"
     if end != start:
         dates += f"至 {end.month} 月 {end.day} 日"
     records = []
-    if data.books:
-        longest = max(data.books.values(), key=lambda book: book.seconds)
-        frequent = max(data.books.values(), key=lambda book: (book.days, book.seconds))
-        for book, label, amount in [
-            (longest, "阅读时间最长", duration(longest.seconds)),
-            (frequent, "阅读天数最多", f"{frequent.days} 天"),
-        ]:
-            if records and frequent is longest:
-                break
-            records.append(f"""<article>{book_cover(book)}<div>
-                <small>{label}</small><strong>{escape(book.title)}</strong><p>{amount}</p>
-                </div></article>""")
+    winners = highlights(data, light)
+    trio = len(winners) == 3
+    for item in winners:
+        detail = f'<div class="detail">{item.detail}</div>' if trio else ""
+        amount = item.amount
+        if trio:
+            amount = ("日均 " if item is winners[-1] else "累计 ") + amount
+        records.append(f"""<article>{book_cover(item.book)}<div>
+            <small>{item.label}</small><strong>{escape(item.book.title)}</strong>{detail}<p>{amount}</p>
+            </div></article>""")
     return f"""<h1>读书的 <em>{len(data.daily)}</em> 天</h1>
         <p class="subtitle">{dates}，连续读了 {data.streak} 天</p>
         <section class="heatmap"><div class="chart-title">每日阅读时长<span>（分钟）</span></div>
         <section class="calendar">{calendar_grid(data)}</section>
         <div class="legend">
-          <span><i class="c0"></i>无记录</span>
+          <span><i class="c0"></i>{"没读书" if light else "无记录"}</span>
           <span><i class="c1"></i>&lt;30</span>
           <span><i class="c2"></i>30–59</span>
           <span><i class="c3"></i>60–119</span>
           <span><i class="c4"></i>≥120</span>
         </div></section>
-        <section class="records">{''.join(records)}</section>"""
+        <section class="records{' trio' if trio else ''}">{''.join(records)}</section>"""
 
 
 def activity(data: Year, light: bool = False) -> str:
@@ -342,7 +392,7 @@ def documents(data: Year, style: str = "paper", reader_name: str = ""):
         [
             ("overview", cover),
             ("months", lambda year: by_month(year, light)),
-            ("days", reading_days),
+            ("days", lambda year: reading_days(year, light)),
         ],
         start=1,
     ):
@@ -615,13 +665,14 @@ h1,.overview h1,.days h1 {text-align:left; margin-left:47px; font:700 49px/1.18 
 .type {font-family:"Times New Roman",serif; color:white; background:linear-gradient(145deg,#56718b,#21384d)}
 .type b {color:#c7d9eb}
 .overview:has(.art) {background:linear-gradient(#f2efea,#fffefa 62%,white)}
-.overview:has(.art) header {top:443px}
-.art {height:418px; position:relative}
+.overview:has(.art) header {top:467px}
+.art {height:443px; position:relative}
 .mosaic {display:flex; gap:15px; justify-content:center; position:absolute; width:100%;
-  left:-18px; bottom:55px; align-items:flex-end; transform:rotate(-11deg)}
+  left:-18px; bottom:57px; align-items:flex-end; transform:rotate(-9deg)}
 .mosaic > div {flex-shrink:0}
 .mosaic > div:nth-child(2n) {transform:translateY(-57px)}
-.mosaic .cover {width:121px; height:174px; margin-top:15px;
+.mosaic > div:nth-child(3) {transform:translateY(55px)}
+.mosaic .cover {width:116px; height:166px; margin-top:13px;
   box-shadow:0 1px 3px #32271620,0 12px 19px -8px #2a200f65,0 4px 6px -2px #46321d28}
 .mosaic .type {font-size:16px; padding:15px}
 .few {display:flex; height:100%; align-items:center; justify-content:center; gap:26px}
@@ -660,6 +711,13 @@ h1,.overview h1,.days h1 {text-align:left; margin-left:47px; font:700 49px/1.18 
 article .cover {width:88px; height:127px}
 article strong {font:600 25px/1.2 var(--ui); margin:7px 0}
 article p {font-weight:550; color:var(--accent)}
+.trio {gap:0; text-align:center; margin-top:20px; padding-top:18px}
+.trio article {flex-direction:column; width:33.333%; gap:9px; padding:0}
+.trio article .cover {width:77px; height:110px}
+.trio article > div:last-child {max-width:100%}
+.trio article strong {font-size:22px; margin:4px 0; -webkit-line-clamp:1}
+.trio article p {font-size:17.5px; white-space:nowrap}
+.detail {margin-block:5px; font-size:16px; color:var(--muted)}
 @media (max-aspect-ratio:1/2) {
   header,footer {left:55px; right:55px}
   header {top:129px; font-size:29px}
@@ -669,9 +727,10 @@ article p {font-weight:550; color:var(--accent)}
   .art {height:840px}
   .overview:has(.art) header {top:885px; font-size:34px}
   .overview h1 {margin-left:51px; font-size:96px; padding-top:107px}
-  .mosaic {left:0; bottom:100px; gap:22px}
+  .mosaic {left:0; bottom:100px; gap:22px; transform:rotate(-11deg)}
   .mosaic .cover {width:186px; height:267px; margin-top:22px; border-radius:3px 8px 8px 3px}
   .mosaic > div:nth-child(2n) {transform:translateY(-106px)}
+  .mosaic > div:nth-child(3) {transform:translateY(72px)}
   .mosaic .type {font-size:19px; padding:22px}
   .clock {margin:58px 0 0 52px; font-size:40px}
   .clock em {font-size:127px; margin-right:12px}
@@ -699,5 +758,11 @@ article p {font-weight:550; color:var(--accent)}
   article small {font-size:23px}
   article strong {font-size:32px; margin:10px 0}
   article p {font-size:26px}
+  .trio {margin:53px 38px 0; padding-top:46px; gap:0}
+  .trio article {gap:21px}
+  .trio article .cover {width:142px; height:204px}
+  .trio article strong {font-size:31px; margin:8px 0}
+  .trio article p {font-size:24px}
+  .detail {font-size:23px; margin-block:8px}
 }
 """

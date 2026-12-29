@@ -162,3 +162,53 @@ def test_invalid_title_map_is_rejected_before_export(tmp_path):
     args = app.build_parser().parse_args(["--annual", "2026", "--annual-titles", str(titles)])
     with pytest.raises(ValueError, match="annual-titles"):
         app.export_annual_pngs([day("2026-01-01", ("1", "书目", 30))], args)
+
+
+def test_daily_average_uses_positive_reading_days_and_checks_continuity():
+    a, b = ("a", "甲", 3600), ("b", "乙", 600)
+    c = ("c", "丙", 2700)
+    rows = [
+        day("2026-01-29", b),
+        day("2026-01-30", a, b, ("c", "丙", 0)),
+        day("2026-01-31", a, b, c, c),
+        day("2026-02-01", a, b, c, c),
+        day("2026-02-03", a, b),
+    ]
+    data = annual.summarize(rows[::-1], 2026)
+    winners = annual.highlights(data, True)
+    assert [(item.book.title, item.amount, item.detail) for item in winners] == [
+        ("甲", "4小时", "共读了 4 天"),
+        ("乙", "5 天", "最长连读 4 天"),
+        ("丙", "1小时30分钟", "连续读了 2 天"),
+    ]
+    pages = dict(annual.documents(data, "light"))
+    assert "每月读得最久的一本书</p>" in pages["02_months"]
+    assert "没读书" in pages["03_days"]
+    assert "日均 1小时30分钟" in pages["03_days"]
+    assert "丙" not in pages["02_months"]
+    assert any(book.title == "丙" for book in annual.featured(data, "light-ring"))
+    rows[3] = day("2026-02-02", a, b, c, c)
+    changed = annual.summarize(rows, 2026)
+    assert annual.highlights(changed, True)[-1].detail == "共读了 2 天"
+
+
+def test_same_winner_does_not_award_highest_average_to_a_runner_up():
+    data = annual.summarize([day("2026-02-14", ("a", "甲", 91), ("b", "乙", 90))], 2026)
+    assert len(annual.highlights(data, True)) == 1
+    assert "日均阅读最久" not in annual.reading_days(data, True)
+
+
+def test_cover_replacements_are_simultaneous_and_only_change_the_collage():
+    books = [(str(i), f"样书{i}", 60 - i) for i in range(18)]
+    data = annual.summarize([day("2026-02-15", *books)], 2026)
+    original = dict(annual.documents(data, "light"))
+    data.cover_replacements = {"样书0": "样书1", "样书1": "样书17"}
+    assert [b.title for b in annual.most_read(data)[:3]] == ["样书1", "样书17", "样书2"]
+    changed = dict(annual.documents(data, "light"))
+    assert "样书17" in changed["01_overview"] and "样书0" not in changed["01_overview"]
+    for key in ("02_months", "03_days"):
+        assert changed[key] == original[key]
+    for invalid in ({"样书0": "样书1"}, {"样书17": "样书0"}, {"样书0": "不存在"}):
+        data.cover_replacements = invalid
+        with pytest.raises(ValueError):
+            annual.most_read(data)
