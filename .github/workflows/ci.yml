@@ -21,6 +21,6 @@ jobs:
           cache: pip
       - run: python -m pip install -e '.[test]'
       - run: python -m pytest -q
-      - run: python -m ruff check --select F weread_export_fixed_v13.py tests
-      - run: python -m compileall -q weread_export_fixed_v13.py
+      - run: python -m ruff check --select F weread_export_fixed_v13.py weread_annual.py tests
+      - run: python -m compileall -q weread_export_fixed_v13.py weread_annual.py
       - run: weread-calendar --help

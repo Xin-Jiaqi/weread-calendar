@@ -29,7 +29,7 @@ test = ["pytest>=8,<10", "ruff>=0.8,<1"]
 weread-calendar = "weread_export_fixed_v13:main"
 
 [tool.setuptools]
-py-modules = ["weread_export_fixed_v13"]
+py-modules = ["weread_export_fixed_v13", "weread_annual"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
